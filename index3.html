@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>ポリゴン当たり判定エディタ（汎用版）</title>
+<style>
+body { font-family: "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif; background:#f0f4f7; margin:0; padding:16px; }
+.container { display:flex; gap:16px; }
+.panel { width:320px; background:#fff; border-radius:8px; padding:12px; box-shadow:0 2px 8px rgba(0,0,0,0.08); }
+canvas { background:#fff; border:1px solid #ccc; display:block; margin:0 auto; }
+h2 { margin:6px 0 12px; }
+button, select, input { margin:6px 4px 6px 0; padding:6px 8px; }
+.small { font-size:12px; color:#666; }
+.info { font-size:13px; white-space:pre-wrap; margin-top:8px; }
+.active { background:#0078d7; color:white; }
+</style>
+</head>
+<body>
+<h2>ポリゴン当たり判定エディタ（複数画像対応）</h2>
+
+<div class="container">
+  <div style="flex:1">
+    <canvas id="canvas" width="900" height="600"></canvas>
+  </div>
+
+  <div class="panel">
+    <h3>画像リスト</h3>
+    <div>
+      <select id="targetSel" style="width:100%"></select>
+      <button id="addImageBtn">画像を追加</button>
+    </div>
+    <hr>
+    <div>
+      <button id="addVertexBtn">頂点追加</button>
+      <button id="delVertexBtn">頂点削除</button>
+      <button id="exportBtn">JSON出力</button>
+    </div>
+    <div class="info" id="statusBox"></div>
+    <div class="small">操作: ドラッグ＝頂点移動／クリック＝選択／追加モードでクリック＝辺に挿入</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const targetSel = document.getElementById("targetSel");
+const addImageBtn = document.getElementById("addImageBtn");
+const addVertexBtn = document.getElementById("addVertexBtn");
+const delVertexBtn = document.getElementById("delVertexBtn");
+const exportBtn = document.getElementById("exportBtn");
+const statusBox = document.getElementById("statusBox");
+
+let addMode = false;
+let dragging = false;
+let selectedVertex = { img:null, index:-1 };
+const handleRadius = 3;
+
+const images = {}; // name -> {img, x,y,w,h,polygon:[{nx,ny}]}
+let selectedImgName = null;
+
+/* ユーティリティ */
+function normToAbs(n, obj){ return { x: obj.x + n.nx * obj.w, y: obj.y + n.ny * obj.h }; }
+function absToNorm(p, obj){ return { nx:(p.x-obj.x)/obj.w, ny:(p.y-obj.y)/obj.h }; }
+function clamp01(v){ return Math.max(0,Math.min(1,v)); }
+
+/* SAT判定 */
+function dot(a,b){ return a.x*b.x+a.y*b.y; }
+function projectPolygon(poly,axis){
+  let min=dot(poly[0],axis), max=min;
+  for(let i=1;i<poly.length;i++){
+    const p=dot(poly[i],axis);
+    if(p<min)min=p; if(p>max)max=p;
+  }
+  return [min,max];
+}
+function polygonsCollide(a,b){
+  const polys=[a,b];
+  for(const poly of polys){
+    for(let i=0;i<poly.length;i++){
+      const j=(i+1)%poly.length;
+      const edge={x:poly[j].x-poly[i].x,y:poly[j].y-poly[i].y};
+      const axis={x:-edge.y,y:edge.x};
+      const [minA,maxA]=projectPolygon(a,axis);
+      const [minB,maxB]=projectPolygon(b,axis);
+      if(maxA<minB||maxB<minA)return false;
+    }
+  }
+  return true;
+}
+
+/* ポリゴン描画 */
+function drawPolygon(poly,color){
+  ctx.beginPath();
+  ctx.moveTo(poly[0].x,poly[0].y);
+  for(let i=1;i<poly.length;i++)ctx.lineTo(poly[i].x,poly[i].y);
+  ctx.closePath();
+  ctx.fillStyle=color.replace('0.6','0.15');
+  ctx.fill();
+  ctx.strokeStyle=color;
+  ctx.lineWidth=2;
+  ctx.stroke();
+}
+
+/* 描画全体 */
+function drawScene(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // 各画像を描画
+  for(const [name,obj] of Object.entries(images)){
+    if(obj.img.complete) ctx.drawImage(obj.img,obj.x,obj.y,obj.w,obj.h);
+    else { ctx.fillStyle="#ccc"; ctx.fillRect(obj.x,obj.y,obj.w,obj.h); }
+
+    const absPoly = obj.polygon.map(n=>normToAbs(n,obj));
+    drawPolygon(absPoly, name===selectedImgName ? 'rgba(0,180,0,0.6)' : 'rgba(200,0,0,0.6)');
+
+    // ハンドル
+    for(let i=0;i<absPoly.length;i++){
+      ctx.beginPath();
+      ctx.arc(absPoly[i].x,absPoly[i].y,handleRadius,0,Math.PI*2);
+      if(selectedVertex.img===name && selectedVertex.index===i)
+        ctx.fillStyle='yellow';
+      else ctx.fillStyle='white';
+      ctx.strokeStyle='black';
+      ctx.fill(); ctx.stroke();
+    }
+  }
+
+  // 当たり判定を確認
+  const keys = Object.keys(images);
+  if(keys.length>=2){
+    for(let i=0;i<keys.length;i++){
+      for(let j=i+1;j<keys.length;j++){
+        const a = images[keys[i]].polygon.map(n=>normToAbs(n,images[keys[i]]));
+        const b = images[keys[j]].polygon.map(n=>normToAbs(n,images[keys[j]]));
+        if(polygonsCollide(a,b)){
+          ctx.font="20px sans-serif";
+          ctx.fillStyle="red";
+          ctx.fillText("HIT!", canvas.width/2-20, 30);
+        }
+      }
+    }
+  }
+
+  updateStatus();
+  requestAnimationFrame(drawScene);
+}
+requestAnimationFrame(drawScene);
+
+/* ステータス更新 */
+function updateStatus(){
+  if(!selectedVertex.img){ statusBox.textContent=`選択: なし`; return; }
+  const obj = images[selectedVertex.img];
+  const p = obj.polygon[selectedVertex.index];
+  statusBox.textContent=`選択画像: ${selectedVertex.img}\n頂点#${selectedVertex.index}\n(nx=${p.nx.toFixed(3)}, ny=${p.ny.toFixed(3)})`;
+}
+
+/* 画像追加 */
+addImageBtn.onclick = () => {
+  const fileInput = document.createElement("input");
+  fileInput.type="file";
+  fileInput.accept="image/*";
+  fileInput.onchange = e=>{
+    const file = e.target.files[0];
+    if(!file)return;
+    const img = new Image();
+    img.onload = ()=>{
+      const name = prompt("画像の名前を入力してください", file.name.split(".")[0]) || file.name;
+      images[name] = {
+        img, x:Math.random()*500+50, y:Math.random()*200+50,
+        w:img.width/2, h:img.height/2,
+        polygon: [
+          {nx:0.1,ny:0.1},{nx:0.9,ny:0.1},{nx:0.9,ny:0.9},{nx:0.1,ny:0.9}
+        ]
+      };
+      updateTargetSelect();
+      selectedImgName=name;
+    };
+    img.src = URL.createObjectURL(file);
+  };
+  fileInput.click();
+};
+
+/* セレクト更新 */
+function updateTargetSelect(){
+  targetSel.innerHTML="";
+  for(const k of Object.keys(images)){
+    const op=document.createElement("option");
+    op.value=k; op.textContent=k;
+    if(k===selectedImgName) op.selected=true;
+    targetSel.appendChild(op);
+  }
+}
+targetSel.onchange=()=>{ selectedImgName=targetSel.value; };
+
+/* 頂点追加／削除 */
+addVertexBtn.onclick=()=>{ addMode=!addMode; addVertexBtn.classList.toggle("active",addMode); };
+delVertexBtn.onclick=()=>{
+  if(!selectedVertex.img)return alert("削除する頂点を選択");
+  const arr=images[selectedVertex.img].polygon;
+  if(arr.length<=3)return alert("頂点は3以上必要");
+  arr.splice(selectedVertex.index,1);
+  selectedVertex={img:null,index:-1};
+};
+
+/* JSON出力 */
+exportBtn.onclick=()=>{
+  const out={};
+  for(const [name,obj] of Object.entries(images)){
+    out[name]=obj.polygon;
+  }
+  const json=JSON.stringify(out,null,2);
+  navigator.clipboard.writeText(json).then(()=>alert("コピーしました")).catch(()=>prompt("コピー失敗。手動でコピーしてください",json));
+};
+
+/* マウス操作 */
+function getMouse(e){
+  const r=canvas.getBoundingClientRect();
+  return {x:e.clientX-r.left,y:e.clientY-r.top};
+}
+function dist(a,b){ return Math.hypot(a.x-b.x,a.y-b.y); }
+canvas.addEventListener("mousedown",e=>{
+  const pos=getMouse(e);
+  for(const [name,obj] of Object.entries(images)){
+    const abs=obj.polygon.map(n=>normToAbs(n,obj));
+    for(let i=0;i<abs.length;i++){
+      if(dist(pos,abs[i])<handleRadius+3){
+        selectedVertex={img:name,index:i};
+        dragging=true;
+        addMode=false;
+        return;
+      }
+    }
+  }
+
+  if(addMode && selectedImgName){
+    const obj=images[selectedImgName];
+    const abs=obj.polygon.map(n=>normToAbs(n,obj));
+    let best={i:0,d:Infinity};
+    for(let i=0;i<abs.length;i++){
+      const a=abs[i], b=abs[(i+1)%abs.length];
+      const d=pointSegmentDistance(pos,a,b);
+      if(d<best.d)best={i,d};
+    }
+    const newNorm=absToNorm(pos,obj);
+    newNorm.nx=clamp01(newNorm.nx); newNorm.ny=clamp01(newNorm.ny);
+    obj.polygon.splice(best.i+1,0,newNorm);
+    addMode=false;
+    addVertexBtn.classList.remove("active");
+  }
+});
+canvas.addEventListener("mousemove",e=>{
+  if(!dragging||!selectedVertex.img)return;
+  const pos=getMouse(e);
+  const obj=images[selectedVertex.img];
+  const norm=absToNorm(pos,obj);
+  norm.nx=clamp01(norm.nx); norm.ny=clamp01(norm.ny);
+  obj.polygon[selectedVertex.index]=norm;
+});
+canvas.addEventListener("mouseup",()=>{dragging=false;});
+canvas.addEventListener("mouseleave",()=>{dragging=false;});
+
+function pointSegmentDistance(p,a,b){
+  const vx=b.x-a.x, vy=b.y-a.y;
+  const wx=p.x-a.x, wy=p.y-a.y;
+  const c1=vx*wx+vy*wy;
+  if(c1<=0)return Math.hypot(p.x-a.x,p.y-a.y);
+  const c2=vx*vx+vy*vy;
+  if(c2<=c1)return Math.hypot(p.x-b.x,p.y-b.y);
+  const t=c1/c2;
+  const proj={x:a.x+t*vx,y:a.y+t*vy};
+  return Math.hypot(p.x-proj.x,p.y-proj.y);
+}
+</script>
+</body>
+</html>
